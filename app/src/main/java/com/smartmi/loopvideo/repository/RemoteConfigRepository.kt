@@ -3,7 +3,6 @@ package com.smartmi.loopvideo.repository
 import com.smartmi.loopvideo.bean.RemoteConfig
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
@@ -28,20 +27,13 @@ class RemoteConfigRepository private constructor() {
             url("https://media.githubusercontent.com/media/CJChen98/Blog/master/video/conifg.json")
         }.build())
         val response = call.execute()
-        val body = response.body
-        if (body == null) {
-            emit(RemoteConfig.Error("response body is null"))
-        } else {
-            try {
-              body.use  {
-//                  val json = it.string()
-//                  val data: List<String> = Json.decodeFromString(json)
-                    val data: List<String> = Json.decodeFromStream(it.byteStream())
-                    emit(RemoteConfig.Success(data = data))
-                }
-            } catch (e: Exception) {
-                emit(RemoteConfig.Error(e.toString()))
+        try {
+            response.body.use { body ->
+                val data: List<String> = Json.decodeFromStream(body.byteStream())
+                emit(RemoteConfig.Success(data = data))
             }
+        } catch (e: Exception) {
+            emit(RemoteConfig.Error(e.toString()))
         }
     }
 }

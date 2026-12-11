@@ -72,7 +72,7 @@ fun DownloadPage(downloader: Downloader) {
                 scope.launch {
                     downloader.download(
                         "https://media.githubusercontent.com/media/CJChen98/Blog/master/video/video2.mp4",
-                        4
+                        threadCount = 8
                     )
                 }
             }) {
@@ -141,7 +141,7 @@ fun DownloadInfoItem(
                     Text(
                         text = info.url,
                         style = MaterialTheme.typography.labelSmall,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -172,7 +172,7 @@ fun DownloadInfoItem(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     for (percent in percents) {
-                        LinearProgressIndicator(progress = percent, modifier = Modifier.weight(1f))
+                        LinearProgressIndicator(progress = { percent }, modifier = Modifier.weight(1f))
                     }
                 }
             }

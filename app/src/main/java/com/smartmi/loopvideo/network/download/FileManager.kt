@@ -2,6 +2,9 @@ package com.smartmi.loopvideo.network.download
 
 import android.content.Context
 import com.google.common.annotations.VisibleForTesting
+import okio.ForwardingFileSystem
+import okio.Path.Companion.toOkioPath
+import okio.Path.Companion.toPath
 import java.io.File
 
 /**
@@ -30,7 +33,32 @@ class FileManager(private val cacheDirectory: File) {
         }
     }
 
-    fun createFile(fileName:String): File {
-        return File(cacheDirectory.absolutePath+"/$fileName")
+    private val fileSystem = object : ForwardingFileSystem(SYSTEM) {
+
+    }
+
+    fun createTempFile(fileName: String): File {
+        val file = File(cacheDirectory.absolutePath + "/$fileName.tmp")
+        val path = file.toOkioPath()
+        if (!fileSystem.exists(path)) {
+            path.parent?.let(fileSystem::createDirectories)
+            file.createNewFile()
+        } else {
+            fileSystem.delete(path)
+            file.createNewFile()
+        }
+        return file
+    }
+
+    fun removeTempExtension(downloadInfo: DownloadInfo.Running): String {
+        if (downloadInfo.path.endsWith(".tmp")) {
+            val target = downloadInfo.path.replace(".tmp", "")
+            fileSystem.atomicMove(
+                downloadInfo.path.toPath(),
+                target.toPath()
+            )
+            return target
+        }
+        return downloadInfo.path
     }
 }

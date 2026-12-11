@@ -37,7 +37,7 @@ class Downloader private constructor(private val fileManager: FileManager) {
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(0, TimeUnit.SECONDS)
             .addInterceptor(HttpLoggingInterceptor {
-                Log.d("OkHttp", it)
+//                Log.d("OkHttp", it)
             }.apply {
                 level = HttpLoggingInterceptor.Level.HEADERS
             })
@@ -45,92 +45,91 @@ class Downloader private constructor(private val fileManager: FileManager) {
     }
     val downloadTask = MutableStateFlow<Map<String, DownloadInfo>>(emptyMap())
     private fun createFile(filename: String): File {
-        return fileManager.createFile(filename)
+        return fileManager.createTempFile(filename)
     }
 
-    suspend fun download(url: String,threadCount: Int = MAX_THREAD_COUNT): Unit = withContext(Dispatchers.IO) {
-        val request = Request.Builder().apply {
-            url(url)
-        }.build()
-        val downloadInfo: DownloadInfo = DownloadInfo.Waiting(url).apply { emit() }
-        val updateFlow =
-            MutableSharedFlow<DownloadInfo.Running.UpdateEvent>(
-                extraBufferCapacity = 10,
-                onBufferOverflow = BufferOverflow.DROP_OLDEST
-            )
+    suspend fun download(url: String, threadCount: Int = MAX_THREAD_COUNT): Unit =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().apply {
+                url(url)
+            }.build()
+            val downloadInfo: DownloadInfo = DownloadInfo.Waiting(url).apply { emit() }
+            val updateFlow =
+                MutableSharedFlow<DownloadInfo.Running.UpdateEvent>(
+                    extraBufferCapacity = 10,
+                    onBufferOverflow = BufferOverflow.DROP_OLDEST
+                )
 
-        suspend fun downloadStateUpdate(url: String, index: Int, saved: Long) {
-            val info = downloadTask.value[url]
-            if (info is DownloadInfo.Running) {
-                updateFlow.emit(DownloadInfo.Running.UpdateEvent(index, saved))
-            }
-        }
-        launch(Dispatchers.Default) {
-            updateFlow.collect { event ->
-                println(event)
+            suspend fun downloadStateUpdate(url: String, index: Int, saved: Long) {
                 val info = downloadTask.value[url]
                 if (info is DownloadInfo.Running) {
-                    val (index, saved) = event
-                    info.update(index, saved).emit()
+                    updateFlow.emit(DownloadInfo.Running.UpdateEvent(index, saved))
                 }
             }
-        }
-        try {
-            val call = client.newCall(request)
-            val response = call.execute()
-            val contentSize = response.body?.contentLength()
-            val filename = response.headers["content-disposition"]?.split(";")
-                ?.find { s ->
-                    s.startsWith("filename=")
-                }?.replace("filename=", "")
-                ?: url.split("/").last()
-            val file = createFile(filename)
-            log("download path = ${file.absolutePath}")
-            val ranges = response.headers["accept-ranges"]
-            val tCount = if (contentSize == null || (ranges == null || ranges != "bytes")) {
-                1
-            } else {
-                threadCount.coerceAtMost(MAX_THREAD_COUNT)
+            launch(Dispatchers.Default) {
+                updateFlow.collect { event ->
+                    val info = downloadTask.value[url]
+                    if (info is DownloadInfo.Running) {
+                        val (index, saved) = event
+                        info.update(index, saved, fileManager).emit()
+                    }
+                }
             }
-            downloadInfo.start(
-                path = file.absolutePath,
-                threadCount = tCount,
-                byteCount = response.body?.contentLength()!!
-            ).emit()
-            response.closeQuietly()
-            val downloadList = mutableListOf<Deferred<Unit>>()
-            repeat(tCount) {
-                downloadList.add(async(start = CoroutineStart.LAZY) {
-                    _download(
-                        url,
-                        file,
-                        thread = it,
-                        contentSize,
-                        tCount,
-                        ::downloadStateUpdate
-                    )
-                })
+            try {
+                val call = client.newCall(request)
+                val response = call.execute()
+                val contentSize = response.body.contentLength()
+                val filename = response.headers["content-disposition"]?.split(";")
+                    ?.find { s ->
+                        s.startsWith("filename=")
+                    }?.replace("filename=", "")
+                    ?: url.split("/").last()
+                val file = createFile(filename)
+                log("download path = ${file.absolutePath}")
+                val ranges = response.headers["accept-ranges"]
+                val tCount = if (ranges != "bytes") {
+                    1
+                } else {
+                    threadCount.coerceAtMost(MAX_THREAD_COUNT)
+                }
+                downloadInfo.start(
+                    path = file.absolutePath,
+                    threadCount = tCount,
+                    byteCount = contentSize
+                ).emit()
+                response.closeQuietly()
+                val downloadList = mutableListOf<Deferred<Unit>>()
+                repeat(tCount) {
+                    downloadList.add(async(start = CoroutineStart.LAZY) {
+                        _download(
+                            url,
+                            file,
+                            thread = it,
+                            contentSize,
+                            tCount,
+                            ::downloadStateUpdate
+                        )
+                    })
+                }
+                downloadList.awaitAll()
+            } catch (e: Exception) {
+                downloadTask.value[url]?.failed(e)?.emit()
             }
-            downloadList.awaitAll()
-        } catch (e: Exception) {
-            downloadTask.value[url]?.failed(e)?.emit()
-        }
 
-    }
+        }
 
     private suspend fun _download(
         url: String,
         file: File,
         thread: Int,
-        contentSize: Long?,
+        contentSize: Long,
         threadCount: Int,
         update: suspend (String, Int, Long) -> Unit
     ) {
         var start = 0L
         var end = 0L
-        val size: Long?
-        if (contentSize != null && threadCount > 1) {
-            size = contentSize / threadCount
+        if (threadCount > 1) {
+            val size = contentSize / threadCount
             start = thread * size
             end = if (thread == threadCount - 1) {
                 contentSize
@@ -142,12 +141,12 @@ class Downloader private constructor(private val fileManager: FileManager) {
         val request = Request.Builder().apply {
             url(url)
             get()
-            if (contentSize != null && threadCount > 1) header("Range", "bytes=$start-$end")
+            if (threadCount > 1) header("Range", "bytes=$start-$end")
         }.build()
         val res = client.newCall(request).execute()
         res.use { response ->
-            response.body?.source()?.use { source ->
-                val accessFile = RandomAccessFile(file, "rws")
+            response.body.source().use { source ->
+                val accessFile = RandomAccessFile(file, "rwd")
                 accessFile.seek(start)
                 FileOutputStream(accessFile.fd).sink().buffer().use { sink ->
                     val buffer = sink.buffer
@@ -190,8 +189,8 @@ class Downloader private constructor(private val fileManager: FileManager) {
     }
 
     private fun log(msg: Any) {
-//        Log.d(TAG, msg.toString())
-        print(msg)
+        Log.d(TAG, msg.toString())
+//        print(msg)
     }
 }
 
@@ -223,13 +222,16 @@ sealed class DownloadInfo(val url: String) {
     class Running(
         url: String,
         val threadCount: Int,
-        val path: String,
+        path: String,
         val process: List<Long>,
         val byteCount: Long,
         val saved: Long = 0L
     ) :
         DownloadInfo(url) {
         data class UpdateEvent(val index: Int, val len: Long)
+
+        var path: String = path
+            private set
 
         override fun start(threadCount: Int, byteCount: Long, path: String): Running =
             unsupportedAction()
@@ -243,13 +245,14 @@ sealed class DownloadInfo(val url: String) {
 
         override fun retry(): Waiting = unsupportedAction()
 
-        fun update(index: Int, len: Long): DownloadInfo {
+        fun update(index: Int, len: Long, fileManager: FileManager): DownloadInfo {
             val newProgress = process.toMutableList().apply {
                 set(index, len)
             }
             var allSaved = 0L
             newProgress.forEach { allSaved += it }
             return if (allSaved >= byteCount) {
+                path = fileManager.removeTempExtension(this)
                 success()
             } else {
                 Running(
@@ -294,6 +297,7 @@ sealed class DownloadInfo(val url: String) {
         override fun toString(): String {
             return "$url is pausing"
         }
+
         val percent: String
             get() = String.format("%.2f", (saved * 100f) / byteCount) + "%"
     }

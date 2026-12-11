@@ -16,6 +16,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.core.net.toUri
 
 class MainActivity : AppCompatActivity() {
     //https://media.githubusercontent.com/media/CJChen98/Blog/master/video/conifg.json
@@ -51,7 +52,7 @@ class MainActivity : AppCompatActivity() {
             }
 
 //            setVideoURI(Uri.parse("https://media.githubusercontent.com/media/CJChen98/Blog/master/video/video1.mov"))
-//            setVideoURI(Uri.parse("android.resource://" + packageName + "/" + R.raw.video))
+            setVideoURI(("android.resource://" + packageName + "/" + R.raw.video).toUri())
         }
 
     }
